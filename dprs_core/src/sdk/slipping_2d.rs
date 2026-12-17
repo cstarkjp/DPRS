@@ -52,9 +52,39 @@ Particularly the neighborhood is 9 cells; cell 4 is the center cell.
  contiguous region of data to fill; hence moving x+1 through the lattice
  requires the neighborhood to move 6 elements and fill 3 new elements from
  the new x+1 region
- */
 
-use std::cell::Cell;
+More precisely, with a slip of 2.0, at (4,3) the X and border fractions are:
+
+```code
++---+---+---+
+| 1 | 2 | 3 |
+|.0 | 1 |.0 |
++---+---+---+
+| 3 | 4 | 5 |
+| 1 | 0 | 1 |
++---+---+---+
+| 5 | 6 | 7 |
+|.0 | 1 |.0 |
++---+---+---+
+ ```
+
+With a slip of 2.1, at (4,3) the X and border fractions are:
+
+ ```code
+ +---+---+---+
+ | 1 | 2 | 3 |
+ |.1 |.9 |.0 |
+ +---+---+---+
+ | 3 | 4 | 5 |
+ | 1 | 0 | 1 |
+ +---+---+---+
+ | 5 | 6 | 7 |
+ |.0 |.9 |.1 |
+ +---+---+---+
+  ```
+
+ */
+use std::fmt::Write;
 
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
@@ -68,8 +98,29 @@ use crate::{EvolvableLattice, InitialCondition};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell2D(u8);
 
+impl std::fmt::Display for Cell2D {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_char(self.as_char())
+    }
+}
+
 impl Cell2D {
+    pub const STRESSED: Self = Self(1);
+    pub const UNCOMPRESSED: Self = Self(2);
     pub const SLIDING: Self = Self(3);
+
+    pub fn as_char(self) -> char {
+        if self.is_sliding() {
+            '▣'
+        } else if self.is_stressed() {
+            '▪'
+        } else if self.is_uncompressed() {
+            '▢'
+        } else {
+            '.'
+        }
+    }
+
     /// Return true if the cell is stressed
     pub fn is_stressed(self) -> bool {
         (self.0 & 1) != 0
@@ -119,24 +170,36 @@ impl CellSpace for Cell2D {
 /// A neighborhood in 2D, accounting for the slip between rows
 ///
 /// Elements 0, 1 and 2 correspond to the row for y-1; 3, 4, and 5 for row y; 6, 7, 8 for row y+1
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CellNbrhood2D {
     /// Bitmask of cells that are not empty
     cell_state: [Cell2D; 9],
 }
 
+impl std::fmt::Display for CellNbrhood2D {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for c in self.cell_state.iter() {
+            fmt.write_char(c.as_char())?;
+        }
+        Ok(())
+    }
+}
+
 impl CellNbrhood2D {
-    /// Create a new neighborhood centred on an xyz in the given lattice,
-    /// with the specified n_x and n_y (the lattice must be Z-major, X-minor)
+    /// Create a new neighborhood from a three-lattice row window (starting at (x-1,y-1)).
     pub fn new(lattice: &[Cell2D], n_x: usize, x: usize, y: usize, slip: f64) -> Self {
-        let mut s = Self::default();
-
         let window_start = (y - 1) * n_x;
-        let lattice_window = lattice.split_at(window_start).1;
+        let lattice_row = lattice.split_at(window_start).1;
+        Self::of_cell_in_row(lattice_row, n_x, x, slip)
+    }
 
-        s.fill_slice::<0>(lattice_window, n_x, x, slip);
-        s.fill_slice::<1>(lattice_window, n_x, x, slip);
-        s.fill_slice::<2>(lattice_window, n_x, x, slip);
+    /// Create a new neighborhood from a three-lattice row window (starting at (0,y-1)).
+    pub fn of_cell_in_row(lattice_row: &[Cell2D], n_x: usize, x: usize, slip: f64) -> Self {
+        let x = x - 1;
+        let mut s = Self::default();
+        s.fill_slice::<0>(lattice_row, n_x, x, slip);
+        s.fill_slice::<1>(lattice_row, n_x, x, slip);
+        s.fill_slice::<2>(lattice_row, n_x, x, slip);
         s
     }
 
@@ -146,7 +209,7 @@ impl CellNbrhood2D {
     #[inline(always)]
     pub fn fill_slice<const X_OFS: usize>(
         &mut self,
-        lattice_window: &[Cell2D],
+        lattice_row: &[Cell2D],
         n_x: usize,
         x: usize,
         slip: f64,
@@ -154,23 +217,23 @@ impl CellNbrhood2D {
         debug_assert!(X_OFS < 3, "The Nbrhood2D has dimensions of 3 by 3");
         debug_assert!(slip >= 0.0, "Slip MUST NOT be negative");
         debug_assert!(
-            lattice_window.len() >= 3 * n_x,
+            lattice_row.len() >= 3 * n_x,
             "Must provide *three* rows of the lattice"
         );
         // fract is only correct if slip is zero or positive
-        let s_f = slip.fract();
-        let s_i = slip.floor() as usize;
+        let s_i = slip.floor() as usize % n_x;
+        let x = x + X_OFS;
         let x_of_y_m_1 = (x + n_x - s_i) % n_x;
         let x_of_y_p_1 = (x + s_i) % n_x;
-        self.cell_state[X_OFS] = lattice_window[x_of_y_m_1];
-        self.cell_state[X_OFS + 3] = lattice_window[x + n_x];
-        self.cell_state[X_OFS + 6] = lattice_window[x_of_y_p_1 + 2 * n_x];
+        self.cell_state[X_OFS] = lattice_row[x_of_y_m_1];
+        self.cell_state[X_OFS + 3] = lattice_row[x + n_x];
+        self.cell_state[X_OFS + 6] = lattice_row[x_of_y_p_1 + 2 * n_x];
     }
 
     /// Shift the current neighborhood down by one 'X', and load the X=2 offset
     /// i.e., update the neighborhood to be that of the cell at (x,y)
     /// given the current neighborhood is at (x-1,y), given a 3-row lattice window (or more rows...)
-    pub fn shift_slice(&mut self, lattice_window: &[Cell2D], n_x: usize, x: usize, slip: f64) {
+    pub fn shift_slice(&mut self, lattice_row: &[Cell2D], n_x: usize, x: usize, slip: f64) {
         self.cell_state[0] = self.cell_state[1];
         self.cell_state[3] = self.cell_state[4];
         self.cell_state[6] = self.cell_state[7];
@@ -179,7 +242,33 @@ impl CellNbrhood2D {
         self.cell_state[4] = self.cell_state[5];
         self.cell_state[7] = self.cell_state[8];
 
-        self.fill_slice::<2>(lattice_window, n_x, x, slip);
+        self.fill_slice::<2>(lattice_row, n_x, x, slip);
+    }
+
+    pub fn cells(&self) -> &[Cell2D] {
+        &self.cell_state
+    }
+
+    pub fn total_stressed_nbrs_of_slip(&self, slip: f64) -> f64 {
+        let s_f = slip.fract();
+        let o_m_s_f = 1.0 - s_f;
+        (self.cell_state[0].is_stressed() as u8 as f64) * s_f
+            + (self.cell_state[1].is_stressed() as u8 as f64) * o_m_s_f
+            + (self.cell_state[3].is_stressed() as u8 as f64)
+            + (self.cell_state[5].is_stressed() as u8 as f64)
+            + (self.cell_state[7].is_stressed() as u8 as f64) * o_m_s_f
+            + (self.cell_state[8].is_stressed() as u8 as f64) * s_f
+    }
+
+    pub fn total_uncompressed_nbrs_of_slip(&self, slip: f64) -> f64 {
+        let s_f = slip.fract();
+        let o_m_s_f = 1.0 - s_f;
+        (self.cell_state[0].is_uncompressed() as u8 as f64) * s_f
+            + (self.cell_state[1].is_uncompressed() as u8 as f64) * o_m_s_f
+            + (self.cell_state[3].is_uncompressed() as u8 as f64)
+            + (self.cell_state[5].is_uncompressed() as u8 as f64)
+            + (self.cell_state[7].is_uncompressed() as u8 as f64) * o_m_s_f
+            + (self.cell_state[8].is_uncompressed() as u8 as f64) * s_f
     }
 }
 
@@ -203,7 +292,7 @@ pub struct RowIterator2D<'a> {
     /// minor, this just requires `windows(...)'
     row_iter: std::ops::Range<usize>,
     /// The window of rows (y-1, y, y+1)
-    lattice_window: &'a [Cell2D],
+    lattice_row: &'a [Cell2D],
     /// Size of the *lattice* in the x direction
     n_x: usize,
     /// Slip - must be zero or positive
@@ -212,20 +301,24 @@ pub struct RowIterator2D<'a> {
 
 impl<'a> RowIterator2D<'a> {
     /// Create a new 'X row iterator' which provides a neighborhood for (x,y), then (x+1,y), etc
-    pub fn new(lattice: &'a [Cell2D], n_x: usize, x: usize, y: usize, slip: f64) -> Option<Self> {
-        debug_assert!(x < n_x - 1, "X must be in range 0..n_x-2");
-        debug_assert!((y + 2) * n_x < lattice.len(), "Y must be in range 0..n_y-2");
+    ///
+    /// y should be in the range 1..n_y-2; the lattice must be the whole lattice (of size n_x*n_y)
+    pub fn new(lattice: &'a [Cell2D], n_x: usize, y: usize, slip: f64) -> Option<Self> {
+        debug_assert!(y >= 1, "Y must be in range 1..n_y-2");
+        debug_assert!(
+            (y + 2) * n_x <= lattice.len(),
+            "Y must be in range 1..n_y-2"
+        );
 
-        let window_start = y * n_x;
-        let lattice_window = lattice.split_at(window_start).1;
-
-        let mut row_iter = (0..(n_x - 2)).into_iter();
+        let mut row_iter = (1..(n_x - 1)).into_iter();
         if let Some(x) = row_iter.next() {
-            let nbrhood = CellNbrhood2D::new(lattice, n_x, x, y, slip);
+            let window_start = (y - 1) * n_x;
+            let lattice_row = lattice.split_at(window_start).1;
+            let nbrhood = CellNbrhood2D::of_cell_in_row(lattice_row, n_x, x, slip);
             Some(Self {
                 nbrhood,
                 row_iter,
-                lattice_window,
+                lattice_row,
                 n_x,
                 slip,
             })
@@ -239,7 +332,7 @@ impl<'a> RowIterator2D<'a> {
     pub fn next(&mut self) -> bool {
         if let Some(x) = self.row_iter.next() {
             self.nbrhood
-                .shift_slice(self.lattice_window, self.n_x, x, self.slip);
+                .shift_slice(self.lattice_row, self.n_x, x - 1, self.slip);
             true
         } else {
             false
@@ -288,15 +381,7 @@ impl<GM: GrowthModel<Cell2D>> std::fmt::Display for Lattice2D<GM> {
         for (y, l) in self.lattice.chunks_exact(self.lattice_n_x).enumerate() {
             let mut s = String::new();
             for c in l {
-                if c.is_sliding() {
-                    s.push('▣')
-                } else if c.is_stressed() {
-                    s.push('▪')
-                } else if c.is_uncompressed() {
-                    s.push('▢')
-                } else {
-                    s.push('.')
-                }
+                s.push(c.as_char());
             }
             writeln!(fmt, "{y:3} : {s}")?;
         }
@@ -306,6 +391,12 @@ impl<GM: GrowthModel<Cell2D>> std::fmt::Display for Lattice2D<GM> {
 
 /// Lattice model methods.
 impl<GM: GrowthModel<Cell2D>> Lattice2D<GM> {
+    pub fn lattice_mut(&mut self) -> &mut [Cell2D] {
+        &mut self.lattice
+    }
+    pub fn model_mut(&mut self) -> &mut GM {
+        &mut self.growth_model
+    }
     /// Compute the cell index of a given (x, y) coordinate.
     fn i_cell(&self, x: usize, y: usize) -> usize {
         x + self.lattice_n_x * y
@@ -405,17 +496,17 @@ impl<GM: GrowthModel<Cell2D>> Lattice2D<GM> {
     pub fn update_row<R: Rng>(&self, rng: &mut R, y: usize, row: &mut [Cell2D]) {
         let row_span = self.lattice_n_x - 2;
 
-        let Some(mut lattice_window) =
-            RowIterator2D::new(&self.lattice, self.lattice_n_x, 1, y, self.slip)
+        let Some(mut lattice_row) =
+            RowIterator2D::new(&self.lattice, self.lattice_n_x, y, self.slip)
         else {
             return;
         };
 
-        for cell in row.iter_mut().skip(1).take(row_span) {
+        for cell in row.iter_mut().take(row_span) {
             *cell = self
                 .growth_model
-                .update_state(self.iteration, rng, lattice_window.nbrhood());
-            if !lattice_window.next() {
+                .update_state(self.iteration, rng, lattice_row.nbrhood());
+            if !lattice_row.next() {
                 break;
             }
         }
