@@ -16,10 +16,11 @@ pub use dk::{
 pub use enums::SimError;
 pub use simulation::simulation_nd;
 pub use tracking::{Statistics, TrackingHistory};
-pub use traits::{CellSpace, EvolvableLatticeDualState};
+pub use traits::{CellSpace, EvolvableLattice, EvolvableLatticeDualState};
 pub use types::{LatticeHistory, LatticeSlices};
 
 pub mod dk;
 mod parameters;
+pub mod sdk;
 pub use enums::{BoundaryCondition, DualState, InitialCondition, Processing, Topology};
 pub use parameters::Parameters;

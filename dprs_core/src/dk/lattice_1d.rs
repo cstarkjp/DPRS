@@ -90,7 +90,7 @@ impl<GM: GrowthModel<Cell1D>> Lattice1D<GM> {
     ) {
         let lattice = self
             .lattice
-            .split_at(lattice_offset + (skip_left as usize - 1))
+            .split_at(lattice_offset + (skip_left as usize) - 1)
             .1;
         let row_span = row.len();
         for (cell, window) in row
